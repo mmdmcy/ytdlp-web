@@ -6,7 +6,7 @@ summary = "Standalone web interface for media download workflows with optional s
 component_type = "application"
 standalone = true
 platforms = ["linux"]
-documentation = "https://docs.katteke.com/products/ytdlp-web/"
+documentation = "https://github.com/mmdmcy/ytdlp-web"
 
 [installation]
 package = "ytdlp-web"
