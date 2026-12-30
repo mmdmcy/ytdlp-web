@@ -246,17 +246,37 @@ func (a *app) cleanupDownloads() {
 			}
 		}
 	})
+	root, rootErr := canonical(a.config.downloadDir)
 	for _, e := range expired {
-		key := e.CacheKey
+		key, filePath := e.CacheKey, e.FilePath
+		removed := false
 		if err := a.store.update(func(d *storeData) error {
-			d.DownloadCache = slices.DeleteFunc(d.DownloadCache, func(c cacheEntry) bool { return c.CacheKey == key })
+			before := len(d.DownloadCache)
+			d.DownloadCache = slices.DeleteFunc(d.DownloadCache, func(c cacheEntry) bool {
+				return c.CacheKey == key && c.FilePath == filePath
+			})
+			removed = len(d.DownloadCache) < before
 			return nil
 		}); err != nil {
 			logError("download cache cleanup", err)
+			continue
 		}
-		if parent := filepath.Dir(e.FilePath); parent != "." && parent != e.FilePath {
-			os.RemoveAll(parent)
+		if !removed || rootErr != nil {
+			continue
 		}
+		parent := filepath.Dir(filePath)
+		if parent == "." || parent == filePath {
+			continue
+		}
+		info, err := os.Lstat(parent)
+		if err != nil || !info.IsDir() {
+			continue
+		}
+		canonParent, err := canonical(parent)
+		if err != nil || canonParent == root || !within(canonParent, root) || filepath.Dir(canonParent) != root {
+			continue
+		}
+		os.RemoveAll(canonParent)
 	}
 }
 

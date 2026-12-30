@@ -90,8 +90,13 @@ func configFromEnv() (*config, error) {
 	if err != nil {
 		return nil, err
 	}
+	bindText := envOr("YTDLP_WEB_BIND", "127.0.0.1:8790")
+	bind, err := validateOpenBind(bindText, auth.authDisabled, envFlag("YTDLP_WEB_ALLOW_OPEN_BIND", false))
+	if err != nil {
+		return nil, err
+	}
 	return &config{
-		bind:            envOr("YTDLP_WEB_BIND", "127.0.0.1:8790"),
+		bind:            bind.String(),
 		db:              envOr("YTDLP_WEB_DB", "data/ytdlp_web.sqlite"),
 		downloadDir:     envOr("YTDLP_WEB_DOWNLOAD_DIR", "data/downloads"),
 		ytdlp:           envOr("YTDLP_WEB_YTDLP", "yt-dlp"),
@@ -101,6 +106,27 @@ func configFromEnv() (*config, error) {
 		downloadTimeout: time.Duration(min(envPositive("YTDLP_WEB_DOWNLOAD_TIMEOUT_SECS", 2*60*60), 1<<33)) * time.Second,
 		auth:            auth,
 	}, nil
+}
+
+// validateOpenBind refuses an unauthenticated server on a non-loopback
+// address unless the operator opted in with YTDLP_WEB_ALLOW_OPEN_BIND=1.
+func validateOpenBind(bind string, authDisabled, allowOpen bool) (netip.AddrPort, error) {
+	address, err := netip.ParseAddrPort(bind)
+	if err != nil {
+		return netip.AddrPort{}, errors.New("YTDLP_WEB_BIND must be an address:port pair: invalid socket address syntax")
+	}
+	if authDisabled && !isLoopback(address.Addr()) && !allowOpen {
+		return netip.AddrPort{}, fmt.Errorf("YTDLP_WEB_AUTH_DISABLED is set but YTDLP_WEB_BIND=%s is not a loopback address; set YTDLP_WEB_PASSWORD_HASH with YTDLP_WEB_AUTH_DISABLED=0, or set YTDLP_WEB_ALLOW_OPEN_BIND=1 to knowingly serve an unauthenticated downloader there", bind)
+	}
+	return address, nil
+}
+
+// isLoopback is Rust's IpAddr::is_loopback(): 127.0.0.0/8 or exactly ::1.
+func isLoopback(addr netip.Addr) bool {
+	if addr.Is4() {
+		return addr.As4()[0] == 127
+	}
+	return addr == netip.IPv6Loopback()
 }
 
 type app struct {
@@ -165,16 +191,23 @@ func serve() error {
 	}
 	fmt.Printf("YTDLP Web listening on http://%s\n", bind)
 	server := &http.Server{Handler: newApp(cfg, st), ReadHeaderTimeout: 30 * time.Second}
-	stop := make(chan os.Signal, 1)
-	signal.Notify(stop, syscall.SIGTERM, syscall.SIGINT)
-	go func() {
-		<-stop
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		server.Shutdown(ctx)
-	}()
-	if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+	return serveUntilSignal(ctx, server, listener)
+}
+
+func serveUntilSignal(ctx context.Context, server *http.Server, listener net.Listener) error {
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(listener) }()
+	select {
+	case err := <-done:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
 		return err
+	case <-ctx.Done():
+		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return server.Shutdown(shutdown)
 	}
-	return nil
 }

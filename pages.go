@@ -88,12 +88,14 @@ func loginPageBody(oidcEnabled, localEnabled, loggedOut bool, message string) st
 }
 
 func authErrorBody(message string, localEnabled bool) string {
+	href := "/login?error=1"
 	back := "Back to login"
 	if localEnabled {
+		href = "/login"
 		back = "Use local break-glass login"
 	}
 	return `<main class="login"><h1>` + appName + `</h1><p class="error">` + message +
-		`</p><p><a href="/login">` + back + `</a></p></main>`
+		`</p><p><a href="` + href + `">` + back + `</a></p></main>`
 }
 
 func downloadsPage(jobs []job) string {
