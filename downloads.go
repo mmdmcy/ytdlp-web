@@ -246,7 +246,17 @@ func (a *app) cleanupDownloads() {
 			}
 		}
 	})
+	if len(expired) == 0 {
+		return
+	}
 	root, rootErr := canonical(a.config.downloadDir)
+	var dirRoot *os.Root
+	if rootErr == nil {
+		dirRoot, rootErr = os.OpenRoot(root)
+		if rootErr == nil {
+			defer dirRoot.Close()
+		}
+	}
 	for _, e := range expired {
 		key, filePath := e.CacheKey, e.FilePath
 		removed := false
@@ -268,15 +278,19 @@ func (a *app) cleanupDownloads() {
 		if parent == "." || parent == filePath {
 			continue
 		}
-		info, err := os.Lstat(parent)
+		parentRoot, err := canonical(filepath.Dir(parent))
+		if err != nil || parentRoot != root {
+			continue
+		}
+		base := filepath.Base(parent)
+		if base == "." || base == ".." || base == string(filepath.Separator) {
+			continue
+		}
+		info, err := dirRoot.Lstat(base)
 		if err != nil || !info.IsDir() {
 			continue
 		}
-		canonParent, err := canonical(parent)
-		if err != nil || canonParent == root || !within(canonParent, root) || filepath.Dir(canonParent) != root {
-			continue
-		}
-		os.RemoveAll(canonParent)
+		dirRoot.RemoveAll(base)
 	}
 }
 

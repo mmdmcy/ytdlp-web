@@ -36,7 +36,17 @@ func TestCleanupDownloadsEnforcesContainmentAndStoreCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 4. Valid job subdir inside downloadDir.
+	// 4. Symlinked job dir pointing to another job inside downloadDir.
+	otherJobDir := filepath.Join(a.config.downloadDir, "otherjob")
+	os.MkdirAll(otherJobDir, 0o755)
+	otherJobFile := filepath.Join(otherJobDir, "keep.mp4")
+	os.WriteFile(otherJobFile, []byte("keep"), 0o644)
+	sameRootSymDir := filepath.Join(a.config.downloadDir, "symother")
+	if err := os.Symlink(otherJobDir, sameRootSymDir); err != nil {
+		t.Fatal(err)
+	}
+
+	// 5. Valid job subdir inside downloadDir.
 	validDir := filepath.Join(a.config.downloadDir, "validjob")
 	os.MkdirAll(validDir, 0o755)
 	validFile := filepath.Join(validDir, "old.mp4")
@@ -47,6 +57,7 @@ func TestCleanupDownloadsEnforcesContainmentAndStoreCommit(t *testing.T) {
 			cacheEntry{CacheKey: "youtube:outside", FilePath: outsideFile, Filename: "keep.mp4", CreatedAt: oldTime},
 			cacheEntry{CacheKey: "youtube:direct", FilePath: directFile, Filename: "direct.mp4", CreatedAt: oldTime},
 			cacheEntry{CacheKey: "youtube:symlink", FilePath: filepath.Join(symlinkDir, "keep.mp4"), Filename: "keep.mp4", CreatedAt: oldTime},
+			cacheEntry{CacheKey: "youtube:same-root-symlink", FilePath: filepath.Join(sameRootSymDir, "keep.mp4"), Filename: "keep.mp4", CreatedAt: oldTime},
 			cacheEntry{CacheKey: "youtube:valid", FilePath: validFile, Filename: "old.mp4", CreatedAt: oldTime},
 		)
 		return nil
@@ -64,6 +75,9 @@ func TestCleanupDownloadsEnforcesContainmentAndStoreCommit(t *testing.T) {
 	}
 	if _, err := os.Stat(symlinkTargetFile); err != nil {
 		t.Fatalf("symlink target file was deleted: %v", err)
+	}
+	if _, err := os.Stat(otherJobFile); err != nil {
+		t.Fatalf("same-root symlink target job file was deleted: %v", err)
 	}
 	if _, err := os.Stat(validDir); !os.IsNotExist(err) {
 		t.Fatalf("expired job subdir should be removed, err=%v", err)
