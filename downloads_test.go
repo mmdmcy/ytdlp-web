@@ -142,8 +142,111 @@ func TestAWholeDownloadAndItsCache(t *testing.T) {
 	if page := call(a, "GET", "/", "", "", "Cookie", cookie); strings.Count(page.body, `class="job"`) != 2 {
 		t.Fatal(page.body)
 	}
-	if r := call(a, "POST", "/downloads", formType, "url=https%3A%2F%2Fexample.com%2F", "Cookie", cookie); !strings.Contains(r.body, "Only YouTube links are accepted.") {
-		t.Fatal(r.body)
+	if r := call(a, "POST", "/downloads", formType, "url=https%3A%2F%2Fexample.com%2F", "Cookie", cookie); r.status != http.StatusBadRequest ||
+		!strings.Contains(r.body, "Only YouTube links are accepted.") ||
+		!strings.Contains(r.body, `value="https://example.com/"`) ||
+		!strings.Contains(r.body, `aria-describedby="url-error"`) ||
+		!strings.Contains(r.body, `role="alert"`) ||
+		!strings.Contains(r.body, `placeholder="https://youtu.be/..."`) ||
+		!strings.Contains(r.body, `action="/logout"`) ||
+		!strings.Contains(r.body, `class="job"`) {
+		t.Fatalf("refused URL page missing expected elements: %d %s", r.status, r.body)
+	}
+}
+
+func TestDownloadWithRelativeDefaultDir(t *testing.T) {
+	tmp := t.TempDir()
+	t.Chdir(tmp)
+	st, err := openStore(filepath.Join(tmp, "ytdlp_web.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.close)
+	program := filepath.Join(tmp, "yt-dlp")
+	// Emulate yt-dlp resolving -o relative to cmd.Dir.
+	script := `#!/bin/sh
+out=""; prev=""; for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; done
+case "$out" in
+  /*) target="$(dirname "$out")/Relative [abc].mp4" ;;
+  *)
+    dir="$(dirname "$out")"
+    mkdir -p "$dir"
+    target="$dir/Relative [abc].mp4"
+    ;;
+esac
+echo "[download] 100.0% of 1KiB"
+printf 'relative-video' > "$target"
+`
+	if err := os.WriteFile(program, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	relDir := filepath.Join("data", "downloads")
+	if err := os.MkdirAll(relDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config{
+		downloadDir:     relDir,
+		ytdlp:           program,
+		maxActive:       1,
+		jobTTL:          time.Hour,
+		downloadTimeout: time.Minute,
+		auth:            testAuthConfig(t, false),
+	}
+	a := newApp(cfg, st)
+	cookie := sessionCookieFrom(t, call(a, "POST", "/login", formType, "password=secret"))
+	created := call(a, "POST", "/downloads", formType, "url=youtu.be%2Frel123", "Cookie", cookie)
+	if created.status != http.StatusSeeOther {
+		t.Fatalf("expected redirect, got %d %s", created.status, created.body)
+	}
+	location := created.header.Get("Location")
+	j := waitForStatus(t, a, location, cookie)
+	if j.Status != "complete" || j.Filename == nil || *j.Filename != "Relative [abc].mp4" {
+		t.Fatalf("expected complete relative download, got %+v", j)
+	}
+	file := call(a, "GET", location+"/file", "", "", "Cookie", cookie)
+	if file.status != http.StatusOK || file.body != "relative-video" {
+		t.Fatalf("expected served file, got %d %q", file.status, file.body)
+	}
+	// Ensure no nested data/downloads inside the job directory.
+	jobDir := filepath.Join(relDir, j.ID)
+	if _, err := os.Stat(filepath.Join(jobDir, "data")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected nested relative directory inside %s", jobDir)
+	}
+}
+
+func TestJobPageIncludesResilientPollingAndA11y(t *testing.T) {
+	body := jobPage("abc123def456")
+	for _, want := range []string{
+		`role="status"`,
+		`aria-live="polite"`,
+		`role="alert"`,
+		`response.status === 401`,
+		`response.status === 404`,
+		`id="retry"`,
+		`id="signin"`,
+		`href="/login"`,
+		`id="back"`,
+		`maxRetries`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("jobPage missing %q", want)
+		}
+	}
+}
+
+func TestLoginPageAssociatesPasswordLabel(t *testing.T) {
+	body := page(appName, loginBody(false, true, "Wrong password."))
+	for _, want := range []string{
+		`<label for="password">Local password</label>`,
+		`<input id="password" name="password"`,
+		`role="alert"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("login page missing %q", want)
+		}
+	}
+	if strings.Contains(body, "maximum-scale=1") {
+		t.Fatal("login page should not restrict zoom")
 	}
 }
 

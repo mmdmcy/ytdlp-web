@@ -129,10 +129,13 @@ func TestDownloadPagePreservesTheFormContract(t *testing.T) {
 	if r.status != http.StatusOK {
 		t.Fatal(r.status)
 	}
-	for _, want := range []string{`action="/downloads"`, "YTP Downloader", "Download Video", "https://youtu.be/..."} {
+	for _, want := range []string{`action="/downloads"`, "<h1>YTDLP Web</h1>", `type="text"`, `inputmode="url"`, `<label for="youtube-url">YouTube URL</label>`, "Download Video", "https://youtu.be/..."} {
 		if !strings.Contains(r.body, want) {
 			t.Fatal(want)
 		}
+	}
+	if strings.Contains(r.body, "maximum-scale=1") {
+		t.Fatal("viewport should not restrict zoom")
 	}
 }
 

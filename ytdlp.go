@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -29,7 +28,7 @@ func download(program, jsRuntime, jobDir, link string, timeout time.Duration, on
 	if jsRuntime != "" {
 		args = append(args, "--js-runtimes", "node:"+jsRuntime)
 	}
-	args = append(args, "-o", filepath.Join(jobDir, "%(title).180B [%(id)s].%(ext)s"), link)
+	args = append(args, "-o", "%(title).180B [%(id)s].%(ext)s", link)
 	cmd := exec.Command(program, args...)
 	cmd.Dir = jobDir
 	if err := run(cmd, timeout, onLine); err != nil {
@@ -67,12 +66,22 @@ func run(cmd *exec.Cmd, timeout time.Duration, onLine func(line, progress string
 	}()
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
-	select {
-	case <-done:
-	case <-timer.C:
-		cmd.Process.Kill()
-		go cmd.Wait()
-		return fmt.Errorf("yt-dlp was stopped after %d seconds without finishing.", int64(timeout/time.Second))
+	// Wait for both stdout and stderr to drain before calling cmd.Wait,
+	// because cmd.Wait closes the pipes.
+	var text string
+	stdoutDone, stderrDone := done, tail
+	for stdoutDone != nil || stderrDone != nil {
+		select {
+		case <-stdoutDone:
+			stdoutDone = nil
+		case text = <-stderrDone:
+			text = strings.TrimSpace(text)
+			stderrDone = nil
+		case <-timer.C:
+			cmd.Process.Kill()
+			go cmd.Wait()
+			return fmt.Errorf("yt-dlp was stopped after %d seconds without finishing.", int64(timeout/time.Second))
+		}
 	}
 	// Wait for the exit within what is left of the limit.
 	exited := make(chan error, 1)
@@ -84,7 +93,6 @@ func run(cmd *exec.Cmd, timeout time.Duration, onLine func(line, progress string
 		cmd.Process.Kill()
 		return fmt.Errorf("yt-dlp was stopped after %d seconds without finishing.", int64(timeout/time.Second))
 	}
-	text := strings.TrimSpace(<-tail)
 	if waitErr != nil {
 		var exitErr *exec.ExitError
 		if !errors.As(waitErr, &exitErr) {

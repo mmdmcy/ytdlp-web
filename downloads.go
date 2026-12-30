@@ -366,7 +366,7 @@ func (a *app) downloadCreate(r *http.Request) *response {
 	}
 	target, ok := normalizeYouTubeURL(rawURL)
 	if !ok {
-		return html(http.StatusOK, page("YTP Downloader", refusedURLBody))
+		return html(http.StatusBadRequest, downloadsPageWithState(a.jobs.newest(12), rawURL, "Only YouTube links are accepted."))
 	}
 	a.cleanupDownloads()
 	cacheKey := cacheKeyForURL(target)
